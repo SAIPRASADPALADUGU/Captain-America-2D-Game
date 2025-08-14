@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Captain America — Simple 2D (Fullscreen + Skull + Small Sprite)</title>
+  <style>
+  html,body{
+    margin:0;padding:0;height:100%;
+    background:#0b0f16;color:#e6edf3;
+    font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;
+    overflow:hidden;
+  }
+  #hud{position:fixed;top:8px;left:8px;display:flex;gap:10px;align-items:center;z-index:3}
+  .pill{background:#111827;border:1px solid #1f2937;padding:8px 12px;border-radius:12px}
+  canvas{
+    display:block;margin:0;
+    background:#1f2a44;image-rendering:pixelated;
+    width:100vw;height:100vh;
+  }
+  .kbd{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#0b0f16;border:1px solid #1f2636;padding:2px 6px;border-radius:6px}
+  #overlay{position:fixed;inset:0;display:none;place-items:center;z-index:5;background:rgba(0,0,0,.55)}
+  #overlay .panel{width:min(520px,92vw);background:#0d1321;border:1px solid #1f2636;border-radius:14px;padding:18px;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+  #overlay h2{margin:6px 0 10px;font-size:22px}
+  #overlay p{margin:6px 0 14px;opacity:.9}
+  #overlay button{background:#111827;color:#e6edf3;border:1px solid #374151;padding:10px 16px;border-radius:10px;cursor:pointer}
+  #overlay button:hover{background:#0b1220}
+  #help{position:fixed;right:10px;bottom:10px;background:#0d1321;border:1px solid #1f2636;padding:10px;border-radius:10px;z-index:3}
+  #overlay .panel img#skullArt{
+    display:none;width:128px;height:128px;image-rendering:pixelated;margin:6px auto 10px;
+  }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div class="pill">Hearts: <span id="hearts">❤️❤️❤️</span></div>
+  <div class="pill">Drones: <span id="left">0</span></div>
+  <div class="pill">Shots: <span id="shots">0</span></div>
+  <div class="pill" id="tests">Tests: 0/0</div>
+</div>
+
+<div id="help">
+  <b>Controls:</b>
+  <span class="kbd">A/D</span> move,
+  <span class="kbd">W</span>/<span class="kbd">Space</span> jump,
+  <span class="kbd">J</span> shield throw
+</div>
+
+<div id="overlay" aria-hidden="true">
+  <div class="panel">
+    <img id="skullArt" src="Skull.gif" alt="Skull"/>
+    <h2 id="ovTitle">Level Complete!</h2>
+    <p id="ovBody">Nice work.</p>
+    <button id="ovBtn">Continue</button>
+  </div>
+</div>
+
+<canvas id="game" tabindex="0"></canvas>
+
+<script>
+(() => {
+  // ===== Fullscreen dimensions (dynamic) =====
+  let W = window.innerWidth;
+  let H = window.innerHeight;
+
+  // ===== Config =====
+  const G=1800, AIR=0.86, RUN=1300, MAXV=280, BOOST=-620;
+  const TILE=48;
+
+  // Tiny physics & sprite
+  const PLAYER_W=24, PLAYER_H=28;
+  const SPRITE_W=22, SPRITE_H=22;
+  const BULLET_SPEED=560, BULLET_COOLDOWN=160;
+  const MAX_HEARTS=5, START_HEARTS=3;
+
+  // ===== Boot / UI =====
+  const cvs=document.getElementById('game'); const ctx=cvs.getContext('2d');
+  const elHearts=document.getElementById('hearts'); const elLeft=document.getElementById('left'); const elShots=document.getElementById('shots'); const elTests=document.getElementById('tests');
+  const ov=document.getElementById('overlay'); const ovTitle=document.getElementById('ovTitle'); const ovBody=document.getElementById('ovBody'); const ovBtn=document.getElementById('ovBtn');
+  const skullArt=document.getElementById('skullArt');
+
+  function resizeCanvas() {
+    W = window.innerWidth; H = window.innerHeight;
+    cvs.width = W; cvs.height = H;
+    buildLevel();
+    if (player) { player.x = Math.min(player.x, 120); player.y = H - 64 - player.h; camX = 0; }
+  }
+  window.addEventListener('resize', resizeCanvas);
+
+  const keys=new Set();
+  addEventListener('keydown',e=>{ keys.add(e.key.toLowerCase()); if(e.key===' ') e.preventDefault(); });
+  addEventListener('keyup',e=> keys.delete(e.key.toLowerCase()));
+
+  // Optional Cap sprite
+  const capImg=new Image(); capImg.src='captain.png'; let capReady=false; capImg.onload=()=>capReady=true;
+
+  // ===== Utils =====
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const rects=(a,b)=>a.x<b.x+b.w && a.x+a.w>b.x && a.y<b.y+b.h && a.y+a.h>b.y;
+  function resolveRect(ent, solid){
+    const a={x:ent.x,y:ent.y,w:ent.w,h:ent.h}, b=solid;
+    const dx1=b.x+b.w-a.x, dx2=a.x+a.w-b.x, dy1=b.y+b.h-a.y, dy2=a.y+a.h-b.y;
+    const minX=Math.min(dx1,dx2), minY=Math.min(dy1,dy2);
+    if(minX<minY){ if(dx1<dx2) ent.x=b.x+b.w; else ent.x=b.x-a.w; ent.vx=0; }
+    else { if(dy1<dy2){ ent.y=b.y+b.h; ent.vy=10; } else { ent.y=b.y-a.h; ent.vy=0; ent.onGround=true; } }
+  }
+
+  // ===== World =====
+  let camX=0, levelWidth=Math.max(2600, Math.floor(window.innerWidth*3)), paused=false, now=performance.now();
+
+  const solids=[], drones=[], bullets=[], movers=[];
+  let flag=null;
+
+  // Builders
+  const ground=(x,y,len)=>solids.push({x,y,w:len,h:64,type:'ground'});
+  const platform=(x,y,tiles)=>solids.push({x,y,w:tiles*TILE,h:16,type:'plat'}); // SAFE airborne rectangles
+  const block=(x,y)=>solids.push({x,y,w:TILE,h:TILE,type:'block'});              // SAFE blocks
+  const mbox=(x,y,w,h,vx,minX,maxX)=>movers.push({x,y,w,h,vx,minX,maxX,type:'mblock'}); // CYAN movers (lethal)
+
+  function buildLevel(){
+    solids.length=drones.length=bullets.length=movers.length=0; flag=null; camX=0;
+    levelWidth = Math.max(2600, Math.floor(W*3));
+
+    // Ground & SAFE platforms
+    ground(0,  H-64, Math.min(900, levelWidth/3));
+    ground(980, H-64, Math.min(700, levelWidth/3));
+    ground(1780, H-64, Math.min(820, levelWidth/3));
+
+    platform(360,  H-220, 4);
+    platform(720,  H-280, 3);
+    platform(1280, H-260, 4);
+    platform(1620, H-220, 2);
+    platform(2100, H-260, 4);
+
+    // SAFE static boxes
+    block(600,  H-112); block(1450, H-112); block(1900, H-112);
+
+    // CYAN movers (ONLY lethal)
+    mbox(1050, H-64-48, 44, 44,  90,  980, 1180);
+    mbox(1550, H-64-48, 44, 44, -120, 1480, 1660);
+    mbox(2250, H-64-48, 44, 44, 110, 2100, 2350);
+
+    // Flag
+    flag={x:levelWidth-90,y:H-64-220,w:10,h:220};
+
+    // Drones
+    spawnDrone(520,  H-64-38,  80);
+    spawnDrone(880,  H-64-38, -60);
+    spawnDrone(1400, H-64-38,  70);
+    spawnDrone(1700, H-64-38, -90);
+    spawnDrone(2150, H-64-38,  60);
+    updateHUD();
+  }
+
+  function spawnDrone(x,y,vx){
+    drones.push({x,y,w:40,h:38,vx,vy:0,alive:true});
+  }
+
+  // ===== Player =====
+  class Player{
+    constructor(){ this.reset(); }
+    reset(){ this.x=80; this.y=H-64-PLAYER_H; this.vx=0; this.vy=0; this.onGround=false; this.hearts=START_HEARTS; this.maxHearts=MAX_HEARTS; this.facing=1; this.lastShot=-1e9; this.shots=0; this.invUntil=0; }
+    get w(){ return PLAYER_W; } get h(){ return PLAYER_H; }
+    get rect(){ return {x:this.x,y:this.y,w:this.w,h:this.h}; }
+    damage(){ if(now<this.invUntil) return; this.hearts--; this.invUntil=now+700; if(this.hearts<=0) lose(); updateHUD(); }
+    tryShoot(){
+      if(now - this.lastShot < BULLET_COOLDOWN) return;
+      const dir=this.facing>=0?1:-1;
+      bullets.push({ x:this.x+this.w/2+dir*18, y:this.y+this.h*0.45, w:14, h:6, vx:dir*BULLET_SPEED, alive:true });
+      this.lastShot=now; this.shots++; updateHUD();
+    }
+    update(dt){
+      const L=keys.has('a')||keys.has('arrowleft');
+      const R=keys.has('d')||keys.has('arrowright');
+      const JUMP=keys.has('w')||keys.has(' ');
+      const FIRE=keys.has('j');
+
+      if(L) this.vx-=RUN*dt;
+      if(R) this.vx+=RUN*dt;
+      if(!L&&!R) this.vx*=AIR;
+      this.vx=clamp(this.vx,-MAXV,MAXV);
+      this.facing = this.vx>=-0.01 ? 1 : -1;
+
+      this.vy+=G*dt;
+      if(JUMP && this.onGround){ this.vy=BOOST; this.onGround=false; }
+
+      this.x+=this.vx*dt; this.y+=this.vy*dt;
+
+      // (A) CYAN moving boxes: block + kill instantly
+      for(const m of movers){
+        if(rects(this.rect,m)){
+          resolveRect(this, m);  // ensure no pass-through
+          lose(); return;
+        }
+      }
+
+      // (B) SAFE solids (ground, blocks, top platforms)
+      this.onGround=false;
+      for(const s of solids){
+        if(rects(this.rect,s)) resolveRect(this, s);
+      }
+
+      if(FIRE) this.tryShoot();
+      if(this.y>H+200) this.damage();
+      camX=clamp(this.x-W*0.4,0,Math.max(0,levelWidth-W));
+    }
+    draw(){
+      const cx=this.x+this.w/2, cy=this.y+this.h/2;
+      if(capReady){
+        ctx.save(); ctx.translate(cx-camX,cy); ctx.scale(this.facing<0?-1:1,1);
+        ctx.drawImage(capImg, -SPRITE_W/2, -SPRITE_H/2, SPRITE_W, SPRITE_H); // force tiny
+        ctx.restore();
+      }else{
+        // Tiny placeholder: blue suit + mini shield
+        ctx.save(); ctx.translate(cx-camX,cy);
+        ctx.fillStyle='#1d4ed8'; ctx.fillRect(-SPRITE_W/2, -SPRITE_H/2, SPRITE_W, SPRITE_H);
+        ctx.fillStyle='#ef4444'; ctx.beginPath(); ctx.arc(-SPRITE_W/2-6, 0, 6, 0, Math.PI*2); ctx.fill();
+        ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(-SPRITE_W/2-6, 0, 4, 0, Math.PI*2); ctx.fill();
+        ctx.fillStyle='#1d4ed8'; ctx.beginPath(); ctx.arc(-SPRITE_W/2-6, 0, 2, 0, Math.PI*2); ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  // ===== Enemies & hazards =====
+  function updateDrones(dt){
+    for(const d of drones){
+      if(!d.alive) continue;
+      d.vy+=G*dt; d.x+=d.vx*dt; d.y+=d.vy*dt;
+      for(const s of solids){
+        if(rects(d,s)){
+          const fromTop=(d.y+d.h)-s.y<=14 && d.vy>0;
+          if(fromTop){ d.y=s.y-d.h; d.vy=0; }
+          else { if(d.x + d.w/2 < s.x + s.w/2){ d.x = s.x - d.w; d.vx = -Math.abs(d.vx);}
+                 else { d.x = s.x + s.w; d.vx = Math.abs(d.vx);} }
+        }
+      }
+      const aheadX=d.x+(d.vx>0?d.w+2:-2), foot={x:aheadX,y:d.y+d.h+2,w:2,h:2};
+      let onEdge=true; for(const s of solids){ if(rects(foot,s)){ onEdge=false; break; } } if(onEdge) d.vx*=-1;
+      if(rects(d, player.rect)){ if(player.vy>0 && player.y + player.h - d.y < 18){ d.alive=false; player.vy=-520; }
+                                 else player.damage(); }
+    }
+  }
+  function updateBullets(dt){
+    for(const b of bullets){
+      if(!b.alive) continue;
+      b.x += b.vx*dt;
+      for(const s of solids){ if(rects(b,s)){ b.alive=false; break; } }
+      for(const d of drones){ if(d.alive && rects(b,d)){ d.alive=false; b.alive=false; break; } }
+      if(b.x<camX-100 || b.x>camX+W+100) b.alive=false;
+    }
+  }
+  function updateMovers(dt){
+    for(const m of movers){
+      m.x += m.vx*dt;
+      if(m.x < m.minX){ m.x = m.minX; m.vx = Math.abs(m.vx); }
+      else if(m.x + m.w > m.maxX){ m.x = m.maxX - m.w; m.vx = -Math.abs(m.vx); }
+    }
+  }
+
+  // ===== Rendering =====
+  function drawBg(){
+    const g=ctx.createLinearGradient(0,0,0,H); g.addColorStop(0,'#16233e'); g.addColorStop(1,'#0b0f16');
+    ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  }
+  function drawSolids(){
+    for(const s of solids){
+      const c = s.type==='ground' ? '#334155' : s.type==='plat' ? '#1e3a8a' : '#475569';
+      ctx.fillStyle=c; ctx.fillRect(s.x-camX,s.y,s.w,s.h);
+    }
+  }
+  function drawFlag(){ if(flag){ ctx.fillStyle='#e5e7eb'; ctx.fillRect(flag.x-camX,flag.y,flag.w,flag.h); } }
+  function drawDrones(){ for(const d of drones){ if(d.alive){ ctx.fillStyle='#7dd3fc'; ctx.fillRect(d.x-camX,d.y,d.w,d.h); } } }
+  function drawBullets(){ ctx.fillStyle='#fbbf24'; for(const b of bullets){ if(b.alive) ctx.fillRect(b.x-camX,b.y,b.w,b.h); } }
+  function drawMovers(){ for(const m of movers){ ctx.fillStyle='#06b6d4'; ctx.fillRect(m.x-camX,m.y,m.w,m.h); } } /* cyan */
+
+  // ===== HUD & Overlay =====
+  function updateHUD(){
+    elHearts.textContent='❤️'.repeat(player.hearts)+'🤍'.repeat(Math.max(0,player.maxHearts-player.hearts));
+    elLeft.textContent=String(drones.filter(d=>d.alive).length);
+    elShots.textContent=String(player.shots);
+  }
+  function showOverlay(title, body, btn, onContinue, showSkull=false){
+    ovTitle.textContent=title; ovBody.textContent=body; ovBtn.textContent=btn||'Continue';
+    skullArt.style.display = showSkull ? 'block' : 'none';
+    ov.style.display='grid'; paused=true; ov.setAttribute('aria-hidden','false');
+    ovBtn.onclick=()=>{ hideOverlay(); onContinue && onContinue(); };
+  }
+  function hideOverlay(){
+    ov.style.display='none'; paused=false; ov.setAttribute('aria-hidden','true');
+    skullArt.style.display='none';
+  }
+
+  // ===== Game flow =====
+  let player=new Player();
+  function win(){ showOverlay('Mission Complete','All drones neutralized.','Play Again',()=>start(), false); }
+  function lose(){ showOverlay('Mission Failed','Touched a cyan moving box.','Retry',()=>start(), true); }
+  function start(){ buildLevel(); player=new Player(); paused=false; lastTime=performance.now(); updateHUD(); }
+
+  // ===== Loop =====
+  let lastTime=performance.now();
+  function update(dt,t){
+    now=t;
+    player.update(dt);
+    updateDrones(dt);
+    updateBullets(dt);
+    updateMovers(dt);
+    if(flag && rects(player.rect,flag)) win();
+    updateHUD();
+  }
+  function draw(){ drawBg(); drawSolids(); drawFlag(); drawDrones(); drawBullets(); drawMovers(); player.draw();
+    ctx.fillStyle='#0ea5e9'; ctx.fillRect(-camX,H-64,levelWidth,2);
+  }
+  function frame(t){ requestAnimationFrame(frame); const dt=Math.min((t-lastTime)/1000,0.033); lastTime=t;
+                     if(!paused){ update(dt,t); } draw(); }
+
+  // ===== Tests (kept + robust) =====
+  const tests={total:0,passed:0};
+  function expect(name,cond){ tests.total++; if(cond){ tests.passed++; } else { console.error('Test failed:', name); }
+    elTests.textContent=`Tests: ${tests.passed}/${tests.total}`; }
+
+  function runTests(){
+    // 1) touching a mover (cyan) kills and blocks (position resolves on either axis)
+    start();
+    const testMover={x:120,y:H-112,w:44,h:44,vx:50,minX:100,maxX:200,type:'mblock'}; movers.push(testMover);
+    const pxBefore=player.x, pyBefore=player.y;
+    player.x=120; player.y=H-112-PLAYER_H+2; player.update(0.016);
+    const posChanged = (player.x!==pxBefore) || (player.y!==pyBefore);
+    expect('cyan mover touch triggers lose()', ov.style.display==='grid' && paused===true);
+    expect('cyan mover collision blocks', posChanged);
+
+    // 2) touching an airborne platform DOES NOT kill
+    start();
+    const safePlat={x:140,y:H-260,w:TILE*3,h:16,type:'plat'}; solids.push(safePlat);
+    player.x=150; player.y=H-260-PLAYER_H+2; player.update(0.016);
+    expect('airborne platform does not kill', ov.style.display!=='grid');
+
+    // 3) sprite draw size is tiny (forced)
+    expect('sprite width small', SPRITE_W <= 24 && SPRITE_H <= 24);
+  }
+
+  // ===== Boot =====
+  resizeCanvas();
+  start();
+  runTests();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

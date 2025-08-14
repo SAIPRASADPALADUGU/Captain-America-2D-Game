@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Captain America — Simple 2D</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="hud">
+    <div class="pill">Hearts: <span id="hearts">❤️❤️❤️</span></div>
+    <div class="pill">Drones: <span id="left">0</span></div>
+    <div class="pill">Shots: <span id="shots">0</span></div>
+    <div class="pill" id="tests">Tests: 0/0</div>
+  </div>
+
+  <div id="help">
+    <b>Controls:</b>
+    <span class="kbd">A/D</span> move,
+    <span class="kbd">W</span>/<span class="kbd">Space</span> jump,
+    <span class="kbd">J</span> shield throw
+  </div>
+
+  <div id="overlay" aria-hidden="true">
+    <div class="panel">
+      <img id="skullArt" src="./assets/Skull.gif" alt="Skull"/>
+      <h2 id="ovTitle">Level Complete!</h2>
+      <p id="ovBody">Nice work.</p>
+      <button id="ovBtn">Continue</button>
+    </div>
+  </div>
+
+  <canvas id="game" tabindex="0" aria-label="Captain America Canvas Game"></canvas>
+
+  <!-- Main module bootstraps everything -->
+  <script type="module" src="./src/game.js"></script>
+</body>
+</html>
